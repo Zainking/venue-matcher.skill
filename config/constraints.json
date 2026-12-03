@@ -1,0 +1,38 @@
+{
+  "ccf": {
+    "include_ranks_journal": ["A", "B", "C"],
+    "include_ranks_conference": ["A", "B"],
+    "excluded": [
+      {
+        "rule": "CCF rank C 且 type=conference",
+        "reason": "用户硬约束：CCF-C 会议一律不作为投稿候选（2026-11-29 明确指令）"
+      }
+    ]
+  },
+  "sci": {
+    "cas_target_zones": [1, 2, 3],
+    "cas_ranking": "中科院文献情报中心期刊分区表",
+    "fallback": {
+      "source": "scimagojr.com (SJR)",
+      "quartiles": ["Q1", "Q2", "Q3"],
+      "categories_include": ["Computer Science"],
+      "note": "SJR 仅作打底圈池；逐刊通过 web 查询中科院分区校正，校正失败标注'分区未验证（SJR 口径）'"
+    }
+  },
+  "screening": {
+    "deep_dive_top_n": 15,
+    "exemplar_venue_editions": 2,
+    "exemplars_per_venue": [3, 5]
+  },
+  "deadline_rules": {
+    "priority_window_months": [1, 2],
+    "tight_within_days": 14,
+    "annotate_far": "较远",
+    "annotate_tight": "较紧",
+    "exclude_just_passed": true
+  },
+  "output": {
+    "format": "markdown",
+    "template": "templates/report.md"
+  }
+}

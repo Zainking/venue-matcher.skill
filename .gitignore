@@ -1,0 +1,4 @@
+__pycache__/
+scripts/sjr_cache.csv
+*.pyc
+.DS_Store

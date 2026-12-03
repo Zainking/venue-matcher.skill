@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""venue-matcher Stage 1: build the submission-target candidate pool.
+
+Combines two sources under the user's hard constraints:
+1. CCF catalog (via the ccf-paper-search skill CLI):
+   - journals: rank A/B/C
+   - conferences: rank A/B only (rank C conferences are hard-excluded)
+2. SJR (scimagojr.com) supplementary journal pool:
+   - quartile Q1/Q2/Q3, categories containing "Computer Science"
+   - SJR is only a proxy for CAS (中科院分区) 1-3 zones; per-venue CAS
+     verification happens later via web lookup (see SKILL.md anti-hallucination rules)
+
+Output CSV columns:
+  acronym,name,type,rank_or_quartile,field_or_categories,source,source_url
+"""
+
+import argparse
+import csv
+import io
+import os
+import re
+import subprocess
+import sys
+import urllib.request
+
+CCF_CLI = os.path.expanduser(
+    "~/.workbuddy/skills/ccf-paper-search/scripts/ccf_paper_search.py"
+)
+SJR_URL = "https://www.scimagojr.com/journalrank.php?out=xls"
+SJR_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sjr_cache.csv")
+
+CCF_RANKS_JOURNAL = ["A", "B", "C"]
+CCF_RANKS_CONFERENCE = ["A", "B"]  # rank C conferences are hard-excluded
+
+
+def run_ccf(rank: str, vtype: str) -> list[dict]:
+    """Call the ccf-paper-search CLI and parse its CSV output."""
+    cmd = ["python3", CCF_CLI, "venues", "--rank", rank, "--type", vtype]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    except subprocess.TimeoutExpired:
+        print(f"  [warn] CCF CLI timed out for rank={rank} type={vtype}", file=sys.stderr)
+        return []
+    if proc.returncode != 0:
+        print(
+            f"  [warn] CCF CLI failed for rank={rank} type={vtype}: "
+            f"{proc.stderr.strip()[:200]}",
+            file=sys.stderr,
+        )
+        return []
+    rows = list(csv.DictReader(io.StringIO(proc.stdout)))
+    return [r for r in rows if r.get("acronym") or r.get("name")]
+
+
+STOPWORDS = {
+    "of", "the", "for", "and", "on", "in", "a", "an", "to", "with", "at", "by",
+}
+
+
+def normalize_name(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", (s or "").lower())
+
+
+def title_acronym(title: str) -> str:
+    """Derive an acronym-like key from a full title by taking the first letter
+    of each non-stopword word (e.g. 'Journal of Systems and Software' -> 'jss').
+    Used only as a dedup hint between CCF acronym keys and SJR full titles."""
+    words = re.findall(r"[A-Za-z]+", title or "")
+    letters = [
+        w[0].lower()
+        for w in words
+        if w.lower() not in STOPWORDS and not re.match(r"^[^A-Za-z]", w)
+    ]
+    return "".join(letters)
+
+
+def load_sjr(path: str | None) -> list[dict]:
+    """Load SJR CSV (downloaded if no local file given), filter Q1-Q3 CS journals."""
+    src = path
+    if not src:
+        if os.path.exists(SJR_CACHE):
+            print(f"  [info] using cached SJR file: {SJR_CACHE}", file=sys.stderr)
+            src = SJR_CACHE
+        else:
+            print(f"  [info] downloading SJR list from {SJR_URL} ...", file=sys.stderr)
+            try:
+                req = urllib.request.Request(
+                    SJR_URL,
+                    headers={
+                        "User-Agent": (
+                            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
+                        )
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=300) as resp:
+                    data = resp.read()
+                with open(SJR_CACHE, "wb") as f:
+                    f.write(data)
+            except urllib.error.HTTPError as e:
+                raise SystemExit(
+                    f"[error] SJR download blocked by the site (HTTP {e.code}, "
+                    "Cloudflare bot protection). Download manually instead:\n"
+                    "  1. Open https://www.scimagojr.com/journalrank.php in a browser\n"
+                    "  2. Click 'Export data' / CSV export, save the file\n"
+                    "  3. Re-run with: --sjr-csv <downloaded-file>\n"
+                    f"  (cache path for reuse: {SJR_CACHE})"
+                ) from e
+            src = SJR_CACHE
+
+    with open(src, encoding="utf-8-sig", errors="replace") as f:
+        sample = f.read(4096)
+        f.seek(0)
+        try:
+            dialect = csv.Sniffer().sniff(sample, delimiters=";\t,")
+        except csv.Error:
+            dialect = csv.excel
+            dialect.delimiter = ";"
+        reader = csv.DictReader(f, dialect=dialect)
+        rows = list(reader)
+
+    if not rows:
+        return []
+
+    def col(needle: str) -> str | None:
+        for k in rows[0].keys():
+            if k and needle.lower() in k.lower():
+                return k
+        return None
+
+    c_title = col("title")
+    c_cat = col("categor")
+    c_quart = col("quartile")
+    c_type = col("type")
+    c_id = col("sourceid")
+    if not (c_title and c_cat and c_quart):
+        raise SystemExit(
+            f"[error] cannot find Title/Categories/Quartile columns in SJR CSV. "
+            f"Columns seen: {list(rows[0].keys())[:15]}"
+        )
+
+    out = []
+    for r in rows:
+        cats = (r.get(c_cat) or "").lower()
+        quart = (r.get(c_quart) or "").strip().upper()
+        rtype = (r.get(c_type) or "").lower() if c_type else ""
+        if "computer science" not in cats:
+            continue
+        if quart not in ("Q1", "Q2", "Q3"):
+            continue
+        if rtype and "journal" not in rtype:
+            continue
+        title = (r.get(c_title) or "").strip()
+        if not title:
+            continue
+        sid = (r.get(c_id) or "").strip() if c_id else ""
+        out.append(
+            {
+                "acronym": "",
+                "name": title,
+                "type": "journal",
+                "rank_or_quartile": quart,
+                "field_or_categories": (r.get(c_cat) or "").strip(),
+                "source": "sjr",
+                "source_url": f"https://www.scimagojr.com/journalrank.php?order=sjrd&page=1&sourceid={sid}" if sid else SJR_URL,
+                "_key": normalize_name(title),
+            }
+        )
+    return out
+
+
+def add_ccf_keys(seen: set, r: dict) -> None:
+    """Register all dedup keys for a CCF row (acronym, full name, derived acronym)."""
+    for k in (r.get("acronym"), r.get("name")):
+        nk = normalize_name(k)
+        if nk:
+            seen.add(nk)
+    if r.get("name"):
+        ak = title_acronym(r["name"])
+        if ak:
+            seen.add(ak)
+
+
+def ccf_primary_key(r: dict) -> str:
+    return normalize_name(r.get("acronym") or "") or normalize_name(r.get("name") or "")
+
+
+def build_pool(sjr_csv: str | None, use_sjr: bool) -> list[dict]:
+    pool: list[dict] = []
+    seen: set[str] = set()
+
+    print("[Stage 1] CCF catalog filtering ...", file=sys.stderr)
+    for rank in CCF_RANKS_JOURNAL:
+        rows = run_ccf(rank, "journal")
+        print(f"  journals rank {rank}: {len(rows)}", file=sys.stderr)
+        for r in rows:
+            key = ccf_primary_key(r)
+            if not key or key in seen:
+                continue
+            add_ccf_keys(seen, r)
+            pool.append(
+                {
+                    "acronym": r.get("acronym", ""),
+                    "name": r.get("name", ""),
+                    "type": "journal",
+                    "rank_or_quartile": f"CCF-{rank}",
+                    "field_or_categories": r.get("field", ""),
+                    "source": "ccf",
+                    "source_url": r.get("source_url", ""),
+                }
+            )
+    for rank in CCF_RANKS_CONFERENCE:
+        rows = run_ccf(rank, "conference")
+        print(f"  conferences rank {rank}: {len(rows)}", file=sys.stderr)
+        for r in rows:
+            key = ccf_primary_key(r)
+            if not key or key in seen:
+                continue
+            add_ccf_keys(seen, r)
+            pool.append(
+                {
+                    "acronym": r.get("acronym", ""),
+                    "name": r.get("name", ""),
+                    "type": "conference",
+                    "rank_or_quartile": f"CCF-{rank}",
+                    "field_or_categories": r.get("field", ""),
+                    "source": "ccf",
+                    "source_url": r.get("source_url", ""),
+                }
+            )
+
+    if use_sjr:
+        print("[Stage 1] SJR supplementary pool (CS, Q1-Q3) ...", file=sys.stderr)
+        sjr_rows = load_sjr(sjr_csv)
+        added = 0
+        for r in sjr_rows:
+            tkey = r["_key"]
+            akey = title_acronym(r["name"])
+            if (tkey and tkey in seen) or (akey and akey in seen):
+                continue  # CCF journal already covers it; CCF rank takes precedence
+            seen.add(tkey)
+            if akey:
+                seen.add(akey)
+            pool.append({k: v for k, v in r.items() if k != "_key"})
+            added += 1
+        print(f"  SJR total (filtered): {len(sjr_rows)}, new (non-CCF): {added}", file=sys.stderr)
+    else:
+        print("[Stage 1] SJR skipped (--no-sjr)", file=sys.stderr)
+
+    return pool
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Build venue candidate pool")
+    ap.add_argument("--output", "-o", required=True, help="output CSV path")
+    ap.add_argument("--sjr-csv", help="local SJR CSV file (skips download)")
+    ap.add_argument("--no-sjr", action="store_true", help="skip SJR supplementary pool")
+    args = ap.parse_args()
+
+    pool = build_pool(args.sjr_csv, use_sjr=not args.no_sjr)
+    if not pool:
+        raise SystemExit("[error] empty pool; check network / CCF CLI availability")
+
+    fields = [
+        "acronym", "name", "type", "rank_or_quartile",
+        "field_or_categories", "source", "source_url",
+    ]
+    with open(args.output, "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=fields)
+        w.writeheader()
+        w.writerows(pool)
+
+    n_conf = sum(1 for r in pool if r["type"] == "conference")
+    n_ccf = sum(1 for r in pool if r["source"] == "ccf")
+    n_sjr = sum(1 for r in pool if r["source"] == "sjr")
+    print(
+        f"[done] {len(pool)} venues -> {args.output} "
+        f"(ccf: {n_ccf} [{n_conf} conferences, {n_ccf - n_conf} journals], sjr: {n_sjr})",
+        file=sys.stderr,
+    )
+
+
+if __name__ == "__main__":
+    main()
