@@ -249,14 +249,19 @@ def build_pool(sjr_csv: str | None, use_sjr: bool, cfg: dict) -> list[dict]:
         print("[Stage 1] SJR supplementary pool (CS, Q1-Q3) ...", file=sys.stderr)
         sjr_rows = load_sjr(sjr_csv, cfg)
         added = 0
+        # SJR rows dedupe among themselves by normalized FULL TITLE only;
+        # derived acronyms are used solely to detect CCF-covered journals.
+        # (Sharing `seen` would merge distinct SJR titles whose acronym
+        #  initials collide, e.g. "Journal of X 1" / "Journal of X 2".)
+        sjr_titles: set[str] = set()
         for r in sjr_rows:
             tkey = r["_key"]
             akey = title_acronym(r["name"])
+            if tkey in sjr_titles:
+                continue
             if (tkey and tkey in seen) or (akey and akey in seen):
                 continue  # CCF journal already covers it; CCF rank takes precedence
-            seen.add(tkey)
-            if akey:
-                seen.add(akey)
+            sjr_titles.add(tkey)
             pool.append({k: v for k, v in r.items() if k != "_key"})
             added += 1
         print(f"  SJR total (filtered): {len(sjr_rows)}, new (non-CCF): {added}", file=sys.stderr)

@@ -22,7 +22,7 @@ python3 scripts/build_pool.py --output pool.csv
 - 配置源：`config/constraints.json`（脚本直接读取 CCF ranks / SJR quartiles / categories；改约束改这里并同步 SKILL.md）
 - CCF 部分：调 `ccf-paper-search` CLI（journals A/B/C + conferences A/B，C 类会议硬排除）
 - SJR 部分：类目含 "Computer Science" 且 quartile ∈ {Q1,Q2,Q3} 的期刊，作为中科院分区 1-3 区的**代理池**
-- **SJR 下载注意**：scimagojr.com 的导出接口有 Cloudflare 人机验证，脚本自动下载常被 403 拦截。被拦截时让用户在浏览器打开 https://www.scimagojr.com/journalrank.php 手动导出 CSV，再用 `--sjr-csv <文件>` 传入；脚本会缓存到 `scripts/sjr_cache.csv` 供后续复用
+- **SJR 下载注意**：scimagojr.com 的导出接口有 Cloudflare 人机验证，脚本自动下载常被 403 拦截。被拦截时让用户在浏览器打开 https://www.scimagojr.com/journalrank.php 手动导出 CSV，再用 `--sjr-csv <文件>` 传入；脚本会缓存到 scripts/sjr_cache.csv（运行时生成的缓存文件，非随包源文件）供后续复用
 - 合并去重：按缩写 + 全名 + 标题推导缩写（如 "Journal of Systems and Software" ↔ JSS）三重键去重，CCF 优先保留
 - 产物 `pool.csv` 带来源列（ccf / sjr）
 
