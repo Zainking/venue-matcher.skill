@@ -1,5 +1,7 @@
 # venue-matcher 工作流详细参考
 
+> 本文件是各阶段的执行细则；硬约束摘要见 `SKILL.md`，判档唯一标准见 `references/tier-calibration.md`（三档结论→档位字母映射见其 §2.6）。
+
 ## 阶段 0：输入收集（必做，缺一项就向用户要）
 
 | 输入 | 说明 |
@@ -17,6 +19,7 @@
 python3 scripts/build_pool.py --output pool.csv
 ```
 
+- 配置源：`config/constraints.json`（脚本直接读取 CCF ranks / SJR quartiles / categories；改约束改这里并同步 SKILL.md）
 - CCF 部分：调 `ccf-paper-search` CLI（journals A/B/C + conferences A/B，C 类会议硬排除）
 - SJR 部分：类目含 "Computer Science" 且 quartile ∈ {Q1,Q2,Q3} 的期刊，作为中科院分区 1-3 区的**代理池**
 - **SJR 下载注意**：scimagojr.com 的导出接口有 Cloudflare 人机验证，脚本自动下载常被 403 拦截。被拦截时让用户在浏览器打开 https://www.scimagojr.com/journalrank.php 手动导出 CSV，再用 `--sjr-csv <文件>` 传入；脚本会缓存到 `scripts/sjr_cache.csv` 供后续复用
@@ -34,6 +37,7 @@ python3 scripts/build_pool.py --output pool.csv
    - 截稿日期（会议）/ 是否 rolling（期刊）
    - 页数限制、匿名政策、track 划分
 3. **记录纪律**：每个 venue 记录 `cfp_url` + `retrieved_date`。当年 CFP 未发布 → 标注"基于上一届 CFP"，用上一届日期做参考并说明。
+4. **留痕纪律**：所有被任何阶段排除的候选都必须进落选清单，包括粗筛降权的 B 级期刊/会议，写明压掉理由（排序判断 vs 硬性淘汰要区分）；不允许"粗筛压掉但无留痕"（用户 2026-12-04 指令，见 `references/preferences.md`）。
 
 ## 阶段 3：子领域命中比对（闸口一）
 
@@ -60,7 +64,7 @@ python3 scripts/build_pool.py --output pool.csv
    - `达到`：存在一条贡献，影响峰值达到/超过范文核心贡献 → 首选；短板记为风险点，不降级
    - `接近`：影响峰值接近范文核心贡献但略弱（1-2 项可补）→ 备选，写明补什么
    - `有差距`：无任何贡献的影响峰值达到范文核心贡献（最强的也只是现象/规模/场景）→ 降级/淘汰，写明缺的是影响级贡献
-5. **分社区判档**（档位是相对某学术共同体的属性，不做单一全局标签）：对每个深查 venue 单独给档，写入报告的"分社区档位表"。同一 idea 在 CSCW 是 C 档、在 TR-C 是 B 档属正常结果。
+5. **分社区判档**（档位是相对某学术共同体的属性，不做单一全局标签）：对每个深查 venue 单独给档，写入报告的"分社区档位表"。同一 idea 在 CSCW 是 C 档、在 TR-C 是 B 档属正常结果。三档结论如何映射为档位字母，见 `tier-calibration.md` §2.6。
 6. **独立性**：本闸口只给投稿档位结论，目标是比 idea generation 评得更准；不读取/引用/修改 idea generation 的评级或流程，不与上游评级对齐，不介入 idea 是否入选。
 
 ## 阶段 5：投稿匹配报告
@@ -70,6 +74,7 @@ python3 scripts/build_pool.py --output pool.csv
 - 首选 = 命中 topics 最多 + 强度"达到/接近" + 截稿时间可行
 - 同分时：CCF 等级高者优先、已验证者优先
 - 用户否决过的 venue / venue 类型参考 `references/preferences.md`（若有）
+- 快速周期期刊（如 IJHCI 一审 42 天）的价值必须显式标注，与 TOCHI 等长周期期刊对比呈现（用户 2026-12-04 指令，见 `references/preferences.md`）
 
 ## 截稿日期标注规则
 
@@ -80,7 +85,7 @@ python3 scripts/build_pool.py --output pool.csv
 | < 14 天 | 列出，标注"较紧" |
 | 已截止（且无扩展期） | **不列** |
 
-## 反幻觉硬规则（每阶段都要遵守）
+## 反幻觉硬规则（每阶段都要遵守，通用清单）
 
 1. venue 信息必须有官网来源，记录 URL + 抓取日期
 2. 区分"已验证（官网确认）/ 待验证"两种状态，报告不得混淆
@@ -89,12 +94,14 @@ python3 scripts/build_pool.py --output pool.csv
 5. proceedings 的横截面统计只陈述统计现象，不得推断动态因果叙事
 6. 范文必须真实存在且链接可达；找不到合适范文时如实说"未找到近两届高度相似范文"，不硬凑
 
+判档专属的两条反幻觉规则见 `references/tier-calibration.md` §3。
+
 ## 偏好回写
 
 用户否决某推荐或某类 venue 时，追加到 `references/preferences.md`：
 
 ```
-- [YYYY-MM-DD] 否决：<venue 或类型>；原因：<用户原话要点>
+- [YYYY-MM-DD] 否决/偏好：<venue 或类型>；原因：<用户原话要点>
 ```
 
 后续运行先读该文件，排序时降权或剔除。

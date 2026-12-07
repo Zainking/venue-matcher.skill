@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """venue-matcher Stage 1: build the submission-target candidate pool.
 
-Combines two sources under the user's hard constraints:
+Hard constraints are read from ../config/constraints.json (the machine-readable
+source of truth shared with SKILL.md):
 1. CCF catalog (via the ccf-paper-search skill CLI):
    - journals: rank A/B/C
    - conferences: rank A/B only (rank C conferences are hard-excluded)
@@ -17,10 +18,12 @@ Output CSV columns:
 import argparse
 import csv
 import io
+import json
 import os
 import re
 import subprocess
 import sys
+import urllib.error
 import urllib.request
 
 CCF_CLI = os.path.expanduser(
@@ -28,9 +31,17 @@ CCF_CLI = os.path.expanduser(
 )
 SJR_URL = "https://www.scimagojr.com/journalrank.php?out=xls"
 SJR_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sjr_cache.csv")
+CONFIG_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "config",
+    "constraints.json",
+)
 
-CCF_RANKS_JOURNAL = ["A", "B", "C"]
-CCF_RANKS_CONFERENCE = ["A", "B"]  # rank C conferences are hard-excluded
+
+def load_config() -> dict:
+    """Load the machine-readable hard constraints shared with SKILL.md."""
+    with open(CONFIG_PATH, encoding="utf-8") as f:
+        return json.load(f)
 
 
 def run_ccf(rank: str, vtype: str) -> list[dict]:
@@ -74,8 +85,11 @@ def title_acronym(title: str) -> str:
     return "".join(letters)
 
 
-def load_sjr(path: str | None) -> list[dict]:
+def load_sjr(path: str | None, cfg: dict) -> list[dict]:
     """Load SJR CSV (downloaded if no local file given), filter Q1-Q3 CS journals."""
+    fallback = cfg["sci"]["fallback"]
+    quartiles = fallback["quartiles"]
+    categories = fallback["categories_include"]
     src = path
     if not src:
         if os.path.exists(SJR_CACHE):
@@ -144,9 +158,9 @@ def load_sjr(path: str | None) -> list[dict]:
         cats = (r.get(c_cat) or "").lower()
         quart = (r.get(c_quart) or "").strip().upper()
         rtype = (r.get(c_type) or "").lower() if c_type else ""
-        if "computer science" not in cats:
+        if not any(cat.lower() in cats for cat in categories):
             continue
-        if quart not in ("Q1", "Q2", "Q3"):
+        if quart not in quartiles:
             continue
         if rtype and "journal" not in rtype:
             continue
@@ -185,12 +199,14 @@ def ccf_primary_key(r: dict) -> str:
     return normalize_name(r.get("acronym") or "") or normalize_name(r.get("name") or "")
 
 
-def build_pool(sjr_csv: str | None, use_sjr: bool) -> list[dict]:
+def build_pool(sjr_csv: str | None, use_sjr: bool, cfg: dict) -> list[dict]:
     pool: list[dict] = []
     seen: set[str] = set()
+    ranks_journal = cfg["ccf"]["include_ranks_journal"]
+    ranks_conference = cfg["ccf"]["include_ranks_conference"]
 
     print("[Stage 1] CCF catalog filtering ...", file=sys.stderr)
-    for rank in CCF_RANKS_JOURNAL:
+    for rank in ranks_journal:
         rows = run_ccf(rank, "journal")
         print(f"  journals rank {rank}: {len(rows)}", file=sys.stderr)
         for r in rows:
@@ -209,7 +225,7 @@ def build_pool(sjr_csv: str | None, use_sjr: bool) -> list[dict]:
                     "source_url": r.get("source_url", ""),
                 }
             )
-    for rank in CCF_RANKS_CONFERENCE:
+    for rank in ranks_conference:
         rows = run_ccf(rank, "conference")
         print(f"  conferences rank {rank}: {len(rows)}", file=sys.stderr)
         for r in rows:
@@ -231,7 +247,7 @@ def build_pool(sjr_csv: str | None, use_sjr: bool) -> list[dict]:
 
     if use_sjr:
         print("[Stage 1] SJR supplementary pool (CS, Q1-Q3) ...", file=sys.stderr)
-        sjr_rows = load_sjr(sjr_csv)
+        sjr_rows = load_sjr(sjr_csv, cfg)
         added = 0
         for r in sjr_rows:
             tkey = r["_key"]
@@ -257,7 +273,8 @@ def main() -> None:
     ap.add_argument("--no-sjr", action="store_true", help="skip SJR supplementary pool")
     args = ap.parse_args()
 
-    pool = build_pool(args.sjr_csv, use_sjr=not args.no_sjr)
+    cfg = load_config()
+    pool = build_pool(args.sjr_csv, use_sjr=not args.no_sjr, cfg=cfg)
     if not pool:
         raise SystemExit("[error] empty pool; check network / CCF CLI availability")
 

@@ -21,7 +21,8 @@
   },
   "screening": {
     "deep_dive_top_n": 15,
-    "exemplar_venue_editions": 2,
+    "exemplar_venue_editions": [2, 3],
+    "exemplar_journal_years": [1, 2],
     "exemplars_per_venue": [3, 5]
   },
   "deadline_rules": {
