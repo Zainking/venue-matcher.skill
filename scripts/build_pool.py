@@ -26,9 +26,20 @@ import sys
 import urllib.error
 import urllib.request
 
-CCF_CLI = os.path.expanduser(
-    "~/.workbuddy/skills/ccf-paper-search/scripts/ccf_paper_search.py"
-)
+def _find_ccf_cli() -> str:
+    """Locate ccf-paper-search, which may be a standalone skill or a sibling in the plugin."""
+    here = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    candidates = [
+        os.path.join(here, "ccf-paper-search", "scripts", "ccf_paper_search.py"),
+        os.path.expanduser("~/.workbuddy/skills/ccf-paper-search/scripts/ccf_paper_search.py"),
+    ]
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return candidates[0]
+
+
+CCF_CLI = _find_ccf_cli()
 SJR_URL = "https://www.scimagojr.com/journalrank.php?out=xls"
 SJR_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sjr_cache.csv")
 CONFIG_PATH = os.path.join(

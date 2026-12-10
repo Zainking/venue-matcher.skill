@@ -45,7 +45,7 @@ description: 为论文或研究 idea 寻找匹配的投稿地点（会议 + 期�
 ```bash
 python3 scripts/build_pool.py --output pool.csv [--sjr-csv <path>] [--no-sjr]
 ```
-- 调用 `~/.workbuddy/skills/ccf-paper-search/scripts/ccf_paper_search.py venues` 过滤 CCF 目录（rank/type 取自 `config/constraints.json`）
+- 调用 **同级 skill `ccf-paper-search`** 的 `scripts/ccf_paper_search.py venues` 过滤 CCF 目录（插件内为 `../ccf-paper-search/`，独立安装为 `~/.workbuddy/skills/ccf-paper-search/`；`build_pool.py` 两种位置都会自动探测）（rank/type 取自 `config/constraints.json`）
 - SJR：从 scimagojr.com 下载 CSV（或用 `--sjr-csv` 指定本地文件），按类目含 "Computer Science" 且 quartile ∈ {Q1,Q2,Q3} 过滤（参数取自 `config/constraints.json`；Cloudflare 403 时按 `references/workflow.md` 手动导出）
 - 合并去重 → `pool.csv`（含 `source` 列标注 ccf/sjr）
 - 全部 CLI 选项见文末「CLI 参考」
