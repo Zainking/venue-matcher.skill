@@ -79,7 +79,7 @@ python3 scripts/build_pool.py --output pool.csv [--sjr-csv <path>] [--no-sjr]
 - 首选/备选排序，每条含：命中 topics、范文链接、截稿日期（按截稿规则标注）、页数、审稿周期（快速期刊显式标注）、贡献强度差距、风险点
 - 每条标注"已验证（官网确认）/ 待验证"
 - 附淘汰清单（含粗筛降权）及原因
-- 交付前运行定量诊断助手 `python3 scripts/assist_venue_report.py --report <report.md> [--pool pool.csv]`（`exit 0`），复核 CCF-C 会议排除、中科院分区验证率 vs `分区未验证（SJR 口径）` 标注、top 15 深查与落选留痕、截稿日期 `较紧`/`较远` 标注一致性，以及每条候选的官网 URL/抓取日期/3–5 篇范文/D1–D5 影响峰值覆盖率
+- 交付前运行定量诊断助手 `python3 scripts/assist_venue_report.py --report <report.md> [--pool pool.csv]`（`exit 0`），复核 CCF-C 会议排除、中科院分区验证率 vs `分区未验证（SJR 口径）` 标注、top 15 深查与落选留痕、截稿日期 `较紧`/`较远` 标注一致性，以及每条候选的官网 URL/抓取日期/3–5 篇范文/D1–D5 影响峰值覆盖率。运行中若发现助手假阳性或异常，**严禁当场改脚本**，用 `python3 scripts/assist_venue_report.py --report-issue --issue-rule VM-xx --issue-kind false_positive --repro "<片段>"` 记入 `.local/script-issues.jsonl`（gitignored）并在报告交付末尾附一行提醒；若 `build_pool.py` 门禁异常则停下汇报用户。新增/废弃规则时同步 `config/constraints.json` 的 `assist_bindings` 与 `assist_venue_report.py` 的 `@register` 及 `neg`/`pos` 自测（连续 ≥2 次假阳性则解绑删除退回纯语义）。
 - 用户对推荐的否决/偏好反馈回写 `references/preferences.md`，后续排序尊重用户偏好（格式见 `references/workflow.md` §偏好回写）
 
 ## 反幻觉硬规则

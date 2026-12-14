@@ -26,7 +26,7 @@ import json
 import re
 import sys
 import tempfile
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -186,7 +186,7 @@ def _vm_hc_5(ctx: VenueReportContext) -> dict[str, Any]:
     mismatches = []
     for b in ctx.rec_blocks:
         full = b["body"]
-        dm = re.search(r"(?:截稿|Deadline)[^\n]*?(20\d{2}-\d{2}-\d{2})", full, re.I)
+        dm = re.search(r"(?:截稿|Deadline)[^\n]*?(20\d{2}-\d{2}-\d{2})[^\n]*", full, re.I)
         if not dm:
             continue
         dt = parse_date(dm.group(1))
@@ -281,38 +281,128 @@ def format_markdown(payload: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _issues_path(skill_dir: Path = SKILL_DIR) -> Path:
+    return skill_dir / ".local" / "script-issues.jsonl"
+
+
+def handle_issue_cli(args: argparse.Namespace, skill_dir: Path = SKILL_DIR) -> int | None:
+    p = _issues_path(skill_dir)
+    rows = [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines() if x.strip()] if p.is_file() else []
+    if getattr(args, "report_issue", False):
+        if not (args.issue_rule and args.issue_kind and args.repro):
+            print("error: --report-issue requires --issue-rule, --issue-kind, and --repro", file=sys.stderr)
+            return 2
+        iid = f"ISS-{len(rows) + 1:03d}"
+        entry = {
+            "id": iid,
+            "ts": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "skill": "venue-matcher",
+            "script": "scripts/assist_venue_report.py",
+            "rule_id": args.issue_rule,
+            "kind": args.issue_kind,
+            "minimal_repro": args.repro.strip(),
+            "suggested_fix": (args.fix or "").strip(),
+            "status": "open",
+            "resolved_at": None,
+            "resolution": None,
+        }
+        rows.append(entry)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+        fp = sum(1 for r in rows if r.get("rule_id") == args.issue_rule and r.get("kind") == "false_positive")
+        print(f"logged {iid} -> {p}")
+        if fp >= 2:
+            print(f"[DOWNGRADE-CANDIDATE] {args.issue_rule} has {fp} false_positive tickets; consider ASSIST -> HUMAN.")
+        return 0
+    if getattr(args, "resolve_issue", None):
+        for r in rows:
+            if r.get("id") == args.resolve_issue:
+                r["status"] = "resolved"
+                r["resolved_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                r["resolution"] = (args.resolution or "resolved").strip()
+                p.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows), encoding="utf-8")
+                print(f"resolved {args.resolve_issue}")
+                return 0
+        print(f"error: issue {args.resolve_issue} not found", file=sys.stderr)
+        return 1
+    if getattr(args, "list_issues", False):
+        shown = rows if getattr(args, "all_issues", False) else [r for r in rows if r.get("status") == "open"]
+        for r in shown:
+            print(f"[{r['status']}] {r['id']} {r['rule_id']} ({r['kind']}): {r['minimal_repro']}")
+        print(f"-- {len(shown)} issue(s)")
+        return 0
+    return None
+
+
 def self_test() -> int:
     missing = [r for r in ALL_ASSIST_RULES if r not in HANDLERS]
-    assert not missing, missing
+    assert not missing and len(HANDLERS) == 6, (missing, len(HANDLERS))
+
+    # Bidirectional check with config/constraints.json
+    if CONFIG_PATH.is_file():
+        ab = (json.loads(CONFIG_PATH.read_text(encoding="utf-8")).get("assist_bindings") or {})
+        assert set(ab.keys()) == set(HANDLERS.keys()), (set(ab.keys()), set(HANDLERS.keys()))
 
     with tempfile.TemporaryDirectory() as td:
-        rep = Path(td) / "report.md"
-        rep.write_text(
-            "# 投稿匹配报告：测试\n## 一、推荐排序\n### 首选\n"
+        p = Path(td)
+        # 1. Negative / triggered fixture covering all 6 rules
+        rep_bad = p / "bad.md"
+        rep_bad.write_text(
+            "# 投稿匹配报告：反例\n## 一、推荐排序\n### 首选\n"
             "#### CHI 2027（CCF-A，会议）\n"
-            "- **截稿**：2026-12-22（正常）· CFP 来源：https://chi2027.acm.org（抓取 2026-12-15）\n"
+            "- **截稿**：2026-12-22（正常）\n"
+            "#### UnlabelledJournal（期刊）\n"
+            "- **截稿**：rolling\n"
+            "#### BadConf（CCF-C，会议）\n"
+            "- **截稿**：2026-12-01\n",
+            encoding="utf-8",
+        )
+        neg = {r: HANDLERS[r](VenueReportContext(rep_bad, None, date(2026, 12, 15))) for r in ALL_ASSIST_RULES}
+        assert len(neg["VM-HC-1"]["ccf_c_conference_suspects_in_shortlist"]) == 1
+        assert len(neg["VM-HC-2"]["non_ccf_journals_missing_cas_label"]) == 1
+        assert neg["VM-HC-3"]["community_tier_table_rows"] == 0 and neg["VM-HC-3"]["eliminated_table_rows"] == 0
+        assert len(neg["VM-HC-5"]["tag_or_expiry_flags"]) == 2  # 7d missing 较紧 + past deadline
+        assert neg["VM-AH-1"]["with_official_url"] == 0 and neg["VM-AH-1"]["with_retrieval_date"] == 0
+        assert neg["VM-AH-3"]["venues_with_impact_peak_and_all_D1_D5"] == 0
+
+        # 2. Positive / clean fixture covering all 6 rules
+        rep_ok = p / "ok.md"
+        rep_ok.write_text(
+            "# 投稿匹配报告：正例\n## 一、推荐排序\n### 首选\n"
+            "#### CHI 2027（CCF-A，会议）\n"
+            "- **截稿**：2026-12-22（较紧）· CFP 来源：https://chi2027.acm.org（抓取 2026-12-15）\n"
             "- **范文**：\n  1. Paper A — https://doi.org/10.1145/1\n  2. Paper B — https://doi.org/10.1145/2\n  3. Paper C — https://doi.org/10.1145/3\n"
             "- **三重比对结论**：影响峰值：撑档贡献 n=182。五维定位：D1 · D2 · D3 · D4 · D5\n"
             "- **状态**：已验证（官网确认）\n"
-            "#### SomeJournal（分区未验证（SJR 口径），期刊）\n"
-            "- **截稿**：rolling · CFP 来源：https://example.org（抓取 2026-12-15）\n"
-            "- **状态**：待验证\n"
-            "#### BadConf（CCF-C，会议）\n"
-            "- **截稿**：2027-05-01（较远）\n"
-            "## 二、分社区档位表\n| 共同体 | 档位 | 范文 | 原因 |\n|---|---|---|---|\n| CHI | 达到 -> A | 3 | ok |\n"
-            "## 三、落选清单\n| venue | 淘汰闸口 | 原因 |\n|---|---|---|\n| IJHCS | 闸口零：粗筛降权 | 排后 |\n",
+            "#### TOCHI（CCF-A，中科院 1 区，期刊）\n"
+            "- **截稿**：2027-04-01（较远）· CFP 来源：https://dl.acm.org/journal/tochi（抓取 2026-12-15）\n"
+            "- **范文**：\n  1. Paper D — https://doi.org/10.1145/4\n  2. Paper E — https://doi.org/10.1145/5\n  3. Paper F — https://doi.org/10.1145/6\n"
+            "- **三重比对结论**：影响峰值：撑档贡献。五维定位：D1 · D2 · D3 · D4 · D5\n"
+            "- **状态**：已验证\n"
+            "## 二、分社区档位表\n| 共同体 | 档位 | 范文 | 原因 |\n|---|---|---|---|\n| HCI | 达到 -> A | 3 | ok |\n"
+            "## 三、落选清单\n| venue | 淘汰闸口 | 原因 |\n|---|---|---|\n| IJHCS | 闸口零：粗筛降权 | 排后 |\n| UIST | 闸口一：Scope 不符 | 偏硬件 |\n",
             encoding="utf-8",
         )
-        ctx = VenueReportContext(rep, None, date(2026, 12, 15))
-        diag = {r: HANDLERS[r](ctx) for r in ALL_ASSIST_RULES}
-        assert len(diag["VM-HC-1"]["ccf_c_conference_suspects_in_shortlist"]) == 1
-        assert diag["VM-HC-2"]["sjr_unverified_explicitly_labelled"] == 1
-        assert diag["VM-HC-3"]["coarse_downgraded_logged"] == 1
-        # 2026-12-22 is 7 days from 2026-12-15 -> missing '较紧' flagged!
-        assert any("missing '较紧'" in x for x in diag["VM-HC-5"]["tag_or_expiry_flags"]), diag["VM-HC-5"]
-        assert diag["VM-AH-3"]["venues_with_impact_peak_and_all_D1_D5"] == 1
+        pos = {r: HANDLERS[r](VenueReportContext(rep_ok, None, date(2026, 12, 15))) for r in ALL_ASSIST_RULES}
+        assert pos["VM-HC-1"]["ccf_c_conference_suspects_in_shortlist"] == []
+        assert pos["VM-HC-2"]["cas_zone_verified"] == 1 and pos["VM-HC-2"]["non_ccf_journals_missing_cas_label"] == []
+        assert pos["VM-HC-3"]["community_tier_table_rows"] == 1 and pos["VM-HC-3"]["coarse_downgraded_logged"] == 1 and pos["VM-HC-3"]["gate1_or_gate2_eliminated_logged"] == 1
+        assert pos["VM-HC-5"]["tag_or_expiry_flags"] == []
+        assert pos["VM-AH-1"]["with_official_url"] == 2 and pos["VM-AH-1"]["with_retrieval_date"] == 2 and pos["VM-AH-1"]["with_verification_status"] == 2
+        assert pos["VM-AH-3"]["venues_with_impact_peak_and_all_D1_D5"] == 2
 
-    print("self-test ok: 6 venue-matcher ASSIST handlers verified (CCF-C conf, CAS/SJR ratio, deadline tag, D1-D5 & URLs)")
+        # 3. Issue reporting & resolution smoke test in isolated temp dir
+        ns_rep = argparse.Namespace(
+            report_issue=True, issue_rule="VM-HC-5", issue_kind="false_positive",
+            repro="AoE timezone 15d edge", fix="allow +1d AoE", resolve_issue=None, list_issues=False, all_issues=False,
+        )
+        assert handle_issue_cli(ns_rep, p) == 0
+        ns_res = argparse.Namespace(
+            report_issue=False, resolve_issue="ISS-001", resolution="tested", list_issues=False, all_issues=False,
+        )
+        assert handle_issue_cli(ns_res, p) == 0
+
+    print("self-test ok: all 6/6 venue-matcher ASSIST handlers verified with positive+negative fixtures & issue lifecycle")
     return 0
 
 
@@ -324,11 +414,23 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rule", action="append", help="specific VM-* rule ID(s)")
     ap.add_argument("--out", help="write Markdown report to path")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--report-issue", action="store_true", help="log runtime script issue to .local/script-issues.jsonl")
+    ap.add_argument("--issue-rule", help="rule ID for --report-issue")
+    ap.add_argument("--issue-kind", choices=("false_positive", "false_negative", "crash", "drift"))
+    ap.add_argument("--repro", help="minimal reproduction snippet for --report-issue")
+    ap.add_argument("--fix", help="optional suggested fix for --report-issue")
+    ap.add_argument("--resolve-issue", help="resolve issue ID (e.g. ISS-001)")
+    ap.add_argument("--resolution", help="resolution note / commit SHA")
+    ap.add_argument("--list-issues", action="store_true", help="list open script issues")
+    ap.add_argument("--all-issues", action="store_true", help="include resolved issues with --list-issues")
     ap.add_argument("--self-test", action="store_true")
     args = ap.parse_args(argv)
 
     if args.self_test:
         return self_test()
+    iss_rc = handle_issue_cli(args)
+    if iss_rc is not None:
+        return iss_rc
     if not args.report:
         ap.print_help()
         return 2
