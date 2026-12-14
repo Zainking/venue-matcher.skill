@@ -282,12 +282,69 @@ def build_pool(sjr_csv: str | None, use_sjr: bool, cfg: dict) -> list[dict]:
     return pool
 
 
+def self_test() -> int:
+    import tempfile
+    from unittest.mock import patch
+
+    cfg = load_config()
+    assert cfg["ccf"]["include_ranks_conference"] == ["A", "B"], "VM-HC-2: CCF-C conferences must be excluded"
+    assert set(cfg["ccf"]["include_ranks_journal"]) == {"A", "B", "C"}, cfg["ccf"]
+    assert set(cfg["sci"]["fallback"]["quartiles"]) == {"Q1", "Q2", "Q3"}, cfg["sci"]
+    assert title_acronym("Journal of Systems and Software") == "jss"
+
+    with tempfile.TemporaryDirectory(prefix="vm_pool_test_") as td:
+        sjr_file = os.path.join(td, "sjr.csv")
+        sjr_file.encode("utf-8")
+        with open(sjr_file, "w", encoding="utf-8") as f:
+            f.write(
+                "Sourceid;Title;Type;SJR Best Quartile;Categories\n"
+                "101;Journal of Systems and Software;journal;Q1;Computer Science (miscellaneous)\n"
+                "102;Journal of Applied Benchmarking;journal;Q2;Computer Science Applications\n"
+                '103;Journal of Algorithmic Theory;journal;Q3;"Software; Computer Science"\n'
+                "104;Low Tier CS Notes;journal;Q4;Computer Science\n"
+                "105;Clinical Medicine Quarterly;journal;Q1;Medicine (miscellaneous)\n"
+                "106;Proc of Workshop X;conference and proceedings;Q1;Computer Science\n"
+            )
+        sjr_rows = load_sjr(sjr_file, cfg)
+        names = [r["name"] for r in sjr_rows]
+        assert "Journal of Systems and Software" in names
+        assert "Journal of Applied Benchmarking" in names
+        assert "Journal of Algorithmic Theory" in names
+        assert "Low Tier CS Notes" not in names  # Q4 excluded
+        assert "Clinical Medicine Quarterly" not in names  # non-CS excluded
+        assert "Proc of Workshop X" not in names  # non-journal excluded
+
+        fake_ccf = {
+            ("A", "journal"): [{"acronym": "JSS", "name": "Journal of Systems and Software", "field": "SE", "source_url": "https://ccf"}],
+            ("B", "journal"): [],
+            ("C", "journal"): [{"acronym": "JCST", "name": "Journal of Computer Science and Technology", "field": "Sys", "source_url": "https://ccf"}],
+            ("A", "conference"): [{"acronym": "CHI", "name": "ACM CHI", "field": "HCI", "source_url": "https://ccf"}],
+            ("B", "conference"): [],
+        }
+        with patch.object(sys.modules[__name__], "run_ccf", side_effect=lambda rk, tp: fake_ccf.get((rk, tp), [])):
+            pool = build_pool(sjr_file, use_sjr=True, cfg=cfg)
+        # JSS from SJR must dedupe against CCF JSS; the other two CS Q2/Q3 SJR journals remain; zero CCF-C conferences exist
+        assert any(r["acronym"] == "JSS" and r["source"] == "ccf" for r in pool)
+        assert not any(r["name"] == "Journal of Systems and Software" and r["source"] == "sjr" for r in pool)
+        assert sum(1 for r in pool if r["source"] == "sjr") == 2, pool
+        assert not any(r["type"] == "conference" and r["rank_or_quartile"] == "CCF-C" for r in pool)
+
+    print("self-test ok: VM-HC-1/VM-HC-2 config constraints, SJR Q1-Q3 CS filtering, CCF-C conference exclusion, and CCF-over-SJR dedup verified")
+    return 0
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Build venue candidate pool")
-    ap.add_argument("--output", "-o", required=True, help="output CSV path")
+    ap.add_argument("--output", "-o", default=None, help="output CSV path")
     ap.add_argument("--sjr-csv", help="local SJR CSV file (skips download)")
     ap.add_argument("--no-sjr", action="store_true", help="skip SJR supplementary pool")
+    ap.add_argument("--self-test", action="store_true", help="run offline pool-gate self-tests")
     args = ap.parse_args()
+
+    if args.self_test:
+        raise SystemExit(self_test())
+    if not args.output:
+        ap.error("the following arguments are required: --output/-o (or pass --self-test)")
 
     cfg = load_config()
     pool = build_pool(args.sjr_csv, use_sjr=not args.no_sjr, cfg=cfg)
