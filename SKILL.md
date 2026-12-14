@@ -21,6 +21,7 @@ description: 为论文或研究 idea 寻找匹配的投稿地点（会议 + 期�
 | `references/preferences.md` | 用户对 venue 的历史否决/偏好 | 排序前必读 |
 | `templates/report.md` | 报告结构与必填字段 | Stage 5 必读 |
 | `scripts/build_pool.py` | Stage 1 候选池构建脚本 | Stage 1 执行 |
+| `scripts/assist_venue_report.py` | Stage 5 报告定量诊断助手（绑定 `VM-HC-1/2/3/5` 与 `VM-AH-1/3`，不硬拦，`exit 0`） | Stage 5 交付前执行 |
 
 ## 硬约束（不得临场修改）
 
@@ -78,6 +79,7 @@ python3 scripts/build_pool.py --output pool.csv [--sjr-csv <path>] [--no-sjr]
 - 首选/备选排序，每条含：命中 topics、范文链接、截稿日期（按截稿规则标注）、页数、审稿周期（快速期刊显式标注）、贡献强度差距、风险点
 - 每条标注"已验证（官网确认）/ 待验证"
 - 附淘汰清单（含粗筛降权）及原因
+- 交付前运行定量诊断助手 `python3 scripts/assist_venue_report.py --report <report.md> [--pool pool.csv]`（`exit 0`），复核 CCF-C 会议排除、中科院分区验证率 vs `分区未验证（SJR 口径）` 标注、top 15 深查与落选留痕、截稿日期 `较紧`/`较远` 标注一致性，以及每条候选的官网 URL/抓取日期/3–5 篇范文/D1–D5 影响峰值覆盖率
 - 用户对推荐的否决/偏好反馈回写 `references/preferences.md`，后续排序尊重用户偏好（格式见 `references/workflow.md` §偏好回写）
 
 ## 反幻觉硬规则

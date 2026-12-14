@@ -75,6 +75,11 @@ python3 scripts/build_pool.py --output pool.csv
 - 同分时：CCF 等级高者优先、已验证者优先
 - 用户否决过的 venue / venue 类型参考 `references/preferences.md`（若有）
 - 快速周期期刊（如 IJHCI 一审 42 天）的价值必须显式标注，与 TOCHI 等长周期期刊对比呈现（用户 2026-12-04 指令，见 `references/preferences.md`）
+- 报告落盘后执行绑定助手脚本（不硬拦，`exit 0`）：
+  ```bash
+  python3 scripts/assist_venue_report.py --report <report.md> [--pool pool.csv]
+  ```
+  核对 `VM-HC-1/2/3/5` 与 `VM-AH-1/3` 六组定量统计（CCF-C 会议混入检查、中科院分区验证比例、粗筛/闸口落选留痕数、截稿时间窗标签、官网 URL+抓取日期、范文数与 D1–D5 影响峰值字段），修正漏标项后再呈现给用户。
 
 ## 截稿日期标注规则
 

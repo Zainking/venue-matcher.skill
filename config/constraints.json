@@ -35,5 +35,13 @@
   "output": {
     "format": "markdown",
     "template": "templates/report.md"
+  },
+  "assist_bindings": {
+    "VM-HC-1": "scripts/assist_venue_report.py#VM-HC-1",
+    "VM-HC-2": "scripts/assist_venue_report.py#VM-HC-2",
+    "VM-HC-3": "scripts/assist_venue_report.py#VM-HC-3",
+    "VM-HC-5": "scripts/assist_venue_report.py#VM-HC-5",
+    "VM-AH-1": "scripts/assist_venue_report.py#VM-AH-1",
+    "VM-AH-3": "scripts/assist_venue_report.py#VM-AH-3"
   }
 }
