@@ -55,9 +55,13 @@ def load_config() -> dict:
         return json.load(f)
 
 
-def run_ccf(rank: str, vtype: str) -> list[dict]:
+def run_ccf(rank: str, vtype: str, ccf_catalog: str | None = None) -> list[dict]:
     """Call the ccf-paper-search CLI and parse its CSV output."""
-    cmd = ["python3", CCF_CLI, "venues", "--rank", rank, "--type", vtype]
+    cat = ccf_catalog or os.environ.get("CCF_CATALOG_CSV") or None
+    cmd = [sys.executable, CCF_CLI]
+    if cat:
+        cmd.extend(["--catalog", cat])
+    cmd.extend(["venues", "--rank", rank, "--type", vtype])
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
     except subprocess.TimeoutExpired:
@@ -132,6 +136,8 @@ def load_sjr(path: str | None, cfg: dict) -> list[dict]:
                     f"  (cache path for reuse: {SJR_CACHE})"
                 ) from e
             src = SJR_CACHE
+    elif not os.path.isfile(src):
+        raise SystemExit(f"[error] SJR CSV file not found: {src}")
 
     with open(src, encoding="utf-8-sig", errors="replace") as f:
         sample = f.read(4096)
@@ -210,7 +216,17 @@ def ccf_primary_key(r: dict) -> str:
     return normalize_name(r.get("acronym") or "") or normalize_name(r.get("name") or "")
 
 
-def build_pool(sjr_csv: str | None, use_sjr: bool, cfg: dict) -> list[dict]:
+def build_pool(
+    sjr_csv: str | None,
+    use_sjr: bool,
+    cfg: dict,
+    ccf_catalog: str | None = None,
+) -> list[dict]:
+    if use_sjr and sjr_csv and not os.path.isfile(sjr_csv):
+        raise SystemExit(f"[error] SJR CSV file not found: {sjr_csv}")
+    if ccf_catalog and not os.path.isfile(ccf_catalog):
+        raise SystemExit(f"[error] CCF catalog CSV file not found: {ccf_catalog}")
+
     pool: list[dict] = []
     seen: set[str] = set()
     ranks_journal = cfg["ccf"]["include_ranks_journal"]
@@ -218,7 +234,7 @@ def build_pool(sjr_csv: str | None, use_sjr: bool, cfg: dict) -> list[dict]:
 
     print("[Stage 1] CCF catalog filtering ...", file=sys.stderr)
     for rank in ranks_journal:
-        rows = run_ccf(rank, "journal")
+        rows = run_ccf(rank, "journal", ccf_catalog=ccf_catalog)
         print(f"  journals rank {rank}: {len(rows)}", file=sys.stderr)
         for r in rows:
             key = ccf_primary_key(r)
@@ -237,7 +253,7 @@ def build_pool(sjr_csv: str | None, use_sjr: bool, cfg: dict) -> list[dict]:
                 }
             )
     for rank in ranks_conference:
-        rows = run_ccf(rank, "conference")
+        rows = run_ccf(rank, "conference", ccf_catalog=ccf_catalog)
         print(f"  conferences rank {rank}: {len(rows)}", file=sys.stderr)
         for r in rows:
             key = ccf_primary_key(r)
@@ -321,7 +337,7 @@ def self_test() -> int:
             ("A", "conference"): [{"acronym": "CHI", "name": "ACM CHI", "field": "HCI", "source_url": "https://ccf"}],
             ("B", "conference"): [],
         }
-        with patch.object(sys.modules[__name__], "run_ccf", side_effect=lambda rk, tp: fake_ccf.get((rk, tp), [])):
+        with patch.object(sys.modules[__name__], "run_ccf", side_effect=lambda rk, tp, ccf_catalog=None: fake_ccf.get((rk, tp), [])):
             pool = build_pool(sjr_file, use_sjr=True, cfg=cfg)
         # JSS from SJR must dedupe against CCF JSS; the other two CS Q2/Q3 SJR journals remain; zero CCF-C conferences exist
         assert any(r["acronym"] == "JSS" and r["source"] == "ccf" for r in pool)
@@ -329,7 +345,28 @@ def self_test() -> int:
         assert sum(1 for r in pool if r["source"] == "sjr") == 2, pool
         assert not any(r["type"] == "conference" and r["rank_or_quartile"] == "CCF-C" for r in pool)
 
-    print("self-test ok: VM-HC-1/VM-HC-2 config constraints, SJR Q1-Q3 CS filtering, CCF-C conference exclusion, and CCF-over-SJR dedup verified")
+        # Upfront missing --sjr-csv validation must exit immediately before calling run_ccf
+        try:
+            build_pool(os.path.join(td, "missing_sjr.csv"), use_sjr=True, cfg=cfg)
+            raise AssertionError("missing --sjr-csv must raise SystemExit upfront")
+        except SystemExit as exc:
+            assert "not found" in str(exc), exc
+
+        # Real offline --ccf-catalog forwarding to ccf-paper-search when installed
+        if os.path.isfile(CCF_CLI):
+            ccf_csv = os.path.join(td, "ccf_catalog.csv")
+            with open(ccf_csv, "w", encoding="utf-8") as f:
+                f.write(
+                    "acronym,name,rank,type,field,dblp_url,source_url\n"
+                    "CHI,ACM Conference on Human Factors in Computing Systems,A,conference,人机交互与普适计算,https://dblp.org/db/conf/chi/index.html,https://ccf.atom.im\n"
+                    "BADC,Rank C Conference Excluded,C,conference,人机交互与普适计算,https://dblp.org/db/conf/badc/index.html,https://ccf.atom.im\n"
+                    "JSS,Journal of Systems and Software,B,journal,软件工程/系统软件/程序设计语言,https://dblp.org/db/journals/jss/index.html,https://ccf.atom.im\n"
+                )
+            real_pool = build_pool(sjr_file, use_sjr=True, cfg=cfg, ccf_catalog=ccf_csv)
+            assert any(r["acronym"] == "CHI" and r["rank_or_quartile"] == "CCF-A" for r in real_pool), real_pool
+            assert not any(r["acronym"] == "BADC" for r in real_pool), real_pool
+
+    print("self-test ok: VM-HC-1/VM-HC-2 config constraints, SJR Q1-Q3 CS filtering, CCF-C conference exclusion, CCF-over-SJR dedup, and --ccf-catalog forwarding verified")
     return 0
 
 
@@ -337,6 +374,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Build venue candidate pool")
     ap.add_argument("--output", "-o", default=None, help="output CSV path")
     ap.add_argument("--sjr-csv", help="local SJR CSV file (skips download)")
+    ap.add_argument("--ccf-catalog", default=None, help="local CCF catalog CSV forwarded to ccf-paper-search (or set CCF_CATALOG_CSV)")
     ap.add_argument("--no-sjr", action="store_true", help="skip SJR supplementary pool")
     ap.add_argument("--self-test", action="store_true", help="run offline pool-gate self-tests")
     args = ap.parse_args()
@@ -345,9 +383,13 @@ def main() -> None:
         raise SystemExit(self_test())
     if not args.output:
         ap.error("the following arguments are required: --output/-o (or pass --self-test)")
+    if not args.no_sjr and args.sjr_csv and not os.path.isfile(args.sjr_csv):
+        raise SystemExit(f"[error] SJR CSV file not found: {args.sjr_csv}")
+    if args.ccf_catalog and not os.path.isfile(args.ccf_catalog):
+        raise SystemExit(f"[error] CCF catalog CSV file not found: {args.ccf_catalog}")
 
     cfg = load_config()
-    pool = build_pool(args.sjr_csv, use_sjr=not args.no_sjr, cfg=cfg)
+    pool = build_pool(args.sjr_csv, use_sjr=not args.no_sjr, cfg=cfg, ccf_catalog=args.ccf_catalog)
     if not pool:
         raise SystemExit("[error] empty pool; check network / CCF CLI availability")
 

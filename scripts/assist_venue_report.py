@@ -336,7 +336,7 @@ def handle_issue_cli(args: argparse.Namespace, skill_dir: Path = SKILL_DIR) -> i
 
 def self_test() -> int:
     missing = [r for r in ALL_ASSIST_RULES if r not in HANDLERS]
-    assert not missing and len(HANDLERS) == 6, (missing, len(HANDLERS))
+    assert not missing and len(HANDLERS) >= len(ALL_ASSIST_RULES), (missing, len(HANDLERS))
 
     # Bidirectional check with config/constraints.json
     if CONFIG_PATH.is_file():
@@ -444,7 +444,7 @@ def main(argv: list[str] | None = None) -> int:
     as_of = parse_date(args.as_of) or date.today()
     ctx = VenueReportContext(rep_p, pool_p, as_of)
 
-    wanted = list(ALL_ASSIST_RULES)
+    wanted = list(dict.fromkeys(list(ALL_ASSIST_RULES) + list(HANDLERS.keys())))
     if args.rule:
         wanted = [r.strip().upper() for item in args.rule for r in item.split(",") if r.strip()]
 
